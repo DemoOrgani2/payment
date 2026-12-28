@@ -3,6 +3,7 @@ package payment
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -11,9 +12,9 @@ import (
 type Middleware func(Service) Service
 
 type Service interface {
-	Authorise(reference, currency string, total float32) (Authorisation, error) // POST /paymentAuth
-	Refund(reference, currency string, amount float32) (Refund, error)          // POST /paymentRefund
-	Health() []Health                                                           // GET /health
+	Authorise(reference, currency string, total Money) (Authorisation, error) // POST /paymentAuth
+	Refund(reference, currency string, amount Money) (Refund, error)          // POST /paymentRefund
+	Health() []Health                                                         // GET /health
 }
 
 // Refund pays back (part of) a charge. Reference names the charge, as given when it was authorised. A charge is
@@ -25,7 +26,7 @@ type Refund struct {
 	Message   string    `json:"message"`
 	ID        string    `json:"id,omitempty"`
 	Reference string    `json:"reference"`
-	Amount    float32   `json:"amount"`
+	Amount    Money     `json:"amount"`
 	Currency  string    `json:"currency"`
 	At        time.Time `json:"at,omitempty"`
 }
@@ -99,7 +100,7 @@ func validReference(reference string) bool {
 
 // Authorise charges amount. With a reference the charge is recorded (durably, before it is reported) so it can be
 // refunded later; authorising the same reference again returns the recorded result and charges nothing more.
-func (s *service) Authorise(reference, currency string, amount float32) (Authorisation, error) {
+func (s *service) Authorise(reference, currency string, amount Money) (Authorisation, error) {
 	if amount <= 0 {
 		return Authorisation{}, ErrInvalidPaymentAmount
 	}
@@ -121,8 +122,9 @@ func (s *service) Authorise(reference, currency string, amount float32) (Authori
 			return Authorisation{Authorised: true, Message: "Payment authorised"}, nil
 		}
 	}
-	if limit := s.declineOverAmount * float32(rate); amount > limit {
-		message := fmt.Sprintf("Payment declined: amount exceeds %.2f", limit)
+	// The limit, in this currency's cents (a limit, so float arithmetic is fine here; amounts stay exact).
+	if limit := Money(math.Round(float64(s.declineOverAmount) * 100 * rate)); amount > limit {
+		message := "Payment declined: amount exceeds " + limit.String()
 		if currency != BaseCurrency {
 			message += " " + currency
 		}
@@ -138,16 +140,20 @@ func (s *service) Authorise(reference, currency string, amount float32) (Authori
 	return Authorisation{Authorised: true, Message: "Payment authorised"}, nil
 }
 
-func (s *service) Refund(reference, currency string, amount float32) (Refund, error) {
+func (s *service) Refund(reference, currency string, amount Money) (Refund, error) {
 	if !validReference(reference) {
 		return Refund{}, ErrInvalidReference
 	}
 	if amount <= 0 {
 		return Refund{}, ErrInvalidPaymentAmount
 	}
-	currency, _, err := s.currency(currency)
-	if err != nil {
-		return Refund{}, err
+	// A refund goes back in the charge's own currency, whether or not that currency is still offered for new
+	// charges: withdrawing a currency must not strand refunds of what was paid in it.
+	if currency == "" {
+		currency = BaseCurrency
+	}
+	if !supportedCurrencies[currency] {
+		return Refund{}, ErrUnsupportedCurrency
 	}
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()

@@ -52,8 +52,8 @@ func MakeRefundEndpoint(s Service) endpoint.Endpoint {
 
 // RefundRequest asks for Amount of the charge named Reference to be paid back.
 type RefundRequest struct {
-	Reference string  `json:"reference"`
-	Amount    float32 `json:"amount"`
+	Reference string `json:"reference"`
+	Amount    Money  `json:"amount"`
 	// Currency must be the charge's; USD if absent.
 	Currency string `json:"currency,omitempty"`
 }
@@ -79,7 +79,7 @@ func MakeHealthEndpoint(s Service) endpoint.Endpoint {
 // AuthoriseRequest represents a request for payment authorisation.
 // The Amount is the total amount of the transaction
 type AuthoriseRequest struct {
-	Amount float32 `json:"amount"`
+	Amount Money `json:"amount"`
 	// Reference, optional, names the charge so it can be refunded later (orders sends one per order).
 	Reference string `json:"reference,omitempty"`
 	// Currency of Amount (USD, EUR, GBP or INR, as configured); USD if absent.

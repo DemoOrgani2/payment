@@ -42,7 +42,7 @@
 	},
 	"/paymentAuth": {
 	    "post": {
-		"description": "Payment authorisation. The body is {\"amount\": n} plus, optionally, \"reference\" (up to 64 characters) naming the charge so it can be refunded later; the same reference again returns the recorded result and charges nothing more; and \"currency\" (USD, EUR, GBP or INR as configured in CURRENCY_RATES; USD if absent), in which the decline limit applies converted.",
+		"description": "Payment authorisation. The body is {\"amount\": n} plus, optionally, \"reference\" (up to 64 characters) naming the charge so it can be refunded later; the same reference again returns the recorded result and charges nothing more; and \"currency\" (USD, EUR, GBP or INR as configured in CURRENCY_RATES; USD if absent), in which the decline limit applies converted. Amounts are exact decimals with at most 2 places. When the service runs with PAYMENT_AUTH_TOKEN (as deployed), requests must carry it in X-Payment-Token (403 otherwise, 503 if none is configured).",
 		"operationId": "/paymentAuth > POST",
 		"produces": [
 		    "application/json; charset=utf-8"

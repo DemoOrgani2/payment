@@ -104,7 +104,14 @@ func main() {
 		os.Exit(1)
 	}
 	source := payment.NewCurrencySource(currencies)
-	handler, logger := payment.WireUpWithSource(ctx, float32(*declineAmount), source, refundToken, store, tracer, ServiceName)
+	// Only orders may charge (PAYMENT_AUTH_TOKEN, header X-Payment-Token): every charge with a reference is recorded on
+	// disk and can later be refunded. Without the token no charge is accepted.
+	paymentToken := os.Getenv("PAYMENT_AUTH_TOKEN")
+	if paymentToken == "" {
+		fmt.Fprintln(os.Stderr, "PAYMENT_AUTH_TOKEN is not set: no charge will be accepted")
+	}
+	handler, logger := payment.WireUpWithOptions(ctx, float32(*declineAmount), source, store,
+		payment.HandlerOptions{RefundToken: refundToken, PaymentToken: paymentToken, RequirePaymentToken: true}, tracer, ServiceName)
 	if url := os.Getenv("CURRENCY_SOURCE_URL"); url != "" {
 		go payment.PollCurrencies(source, url, time.Minute, func(kv ...interface{}) { logger.Log(kv...) })
 	}

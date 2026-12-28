@@ -13,7 +13,7 @@ import (
 // Charge is an authorised payment the caller named with a reference, so it can later be refunded.
 type Charge struct {
 	Reference string    `json:"reference"`
-	Amount    float32   `json:"amount"`
+	Amount    Money     `json:"amount"`             // read exactly, including records written as floats
 	Currency  string    `json:"currency,omitempty"` // empty: USD (recorded before currencies)
 	At        time.Time `json:"at"`
 }

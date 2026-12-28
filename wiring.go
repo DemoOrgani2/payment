@@ -41,6 +41,11 @@ func WireUpWithCurrencies(ctx context.Context, declineAmount float32, currencies
 
 // WireUpWithSource builds the service with currencies that can change while it runs (see PollCurrencies).
 func WireUpWithSource(ctx context.Context, declineAmount float32, currencies *CurrencySource, refundToken string, store *Store, tracer stdopentracing.Tracer, serviceName string) (http.Handler, log.Logger) {
+	return WireUpWithOptions(ctx, declineAmount, currencies, store, HandlerOptions{RefundToken: refundToken}, tracer, serviceName)
+}
+
+// WireUpWithOptions builds the service with the given access rules (see HandlerOptions).
+func WireUpWithOptions(ctx context.Context, declineAmount float32, currencies *CurrencySource, store *Store, opts HandlerOptions, tracer stdopentracing.Tracer, serviceName string) (http.Handler, log.Logger) {
 	// Log domain.
 	var logger log.Logger
 	{
@@ -59,7 +64,7 @@ func WireUpWithSource(ctx context.Context, declineAmount float32, currencies *Cu
 	// Endpoint domain.
 	endpoints := MakeEndpoints(service, tracer)
 
-	router := MakeHTTPHandlerWithRefunds(ctx, endpoints, refundToken, logger, tracer)
+	router := MakeHTTPHandlerWithOptions(ctx, endpoints, opts, logger, tracer)
 
 	httpMiddleware := []middleware.Interface{
 		middleware.Instrument{

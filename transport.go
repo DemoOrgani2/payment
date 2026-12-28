@@ -30,6 +30,24 @@ const RefundTokenHeader = "X-Refund-Token"
 // MakeHTTPHandlerWithRefunds is MakeHTTPHandler with /paymentRefund accepting requests that carry refundToken in
 // the X-Refund-Token header. An empty refundToken turns refunds off (503): money must not leave on anyone's say-so.
 func MakeHTTPHandlerWithRefunds(ctx context.Context, e Endpoints, refundToken string, logger log.Logger, tracer stdopentracing.Tracer) *mux.Router {
+	return MakeHTTPHandlerWithOptions(ctx, e, HandlerOptions{RefundToken: refundToken}, logger, tracer)
+}
+
+// PaymentTokenHeader carries the token that /paymentAuth requires when HandlerOptions.RequirePaymentToken is set.
+const PaymentTokenHeader = "X-Payment-Token"
+
+// HandlerOptions: who may refund (RefundToken; empty turns refunds off), and who may charge. With
+// RequirePaymentToken, /paymentAuth only accepts requests carrying PaymentToken (empty: no charge is accepted,
+// 503), so nothing but orders can create charge records. Without it /paymentAuth is open, as upstream.
+type HandlerOptions struct {
+	RefundToken         string
+	PaymentToken        string
+	RequirePaymentToken bool
+}
+
+// MakeHTTPHandlerWithOptions mounts the endpoints with the given access rules.
+func MakeHTTPHandlerWithOptions(ctx context.Context, e Endpoints, opts HandlerOptions, logger log.Logger, tracer stdopentracing.Tracer) *mux.Router {
+	refundToken := opts.RefundToken
 	r := mux.NewRouter().StrictSlash(false)
 	options := []httptransport.ServerOption{
 		httptransport.ServerErrorLogger(logger),
@@ -39,7 +57,7 @@ func MakeHTTPHandlerWithRefunds(ctx context.Context, e Endpoints, refundToken st
 	r.Methods("POST").Path("/paymentAuth").Handler(httptransport.NewServer(
 		ctx,
 		circuitbreaker.HandyBreaker(breaker.NewBreaker(0.2))(e.AuthoriseEndpoint),
-		decodeAuthoriseRequest,
+		authorised(opts, decodeAuthoriseRequest),
 		encodeAuthoriseResponse,
 		append(options, httptransport.ServerBefore(opentracing.FromHTTPRequest(tracer, "POST /paymentAuth", logger)))...,
 	))
@@ -64,9 +82,9 @@ func MakeHTTPHandlerWithRefunds(ctx context.Context, e Endpoints, refundToken st
 func encodeError(_ context.Context, err error, w http.ResponseWriter) {
 	code := http.StatusInternalServerError
 	switch err {
-	case ErrRefundsDisabled:
+	case ErrRefundsDisabled, ErrPaymentsDisabled:
 		code = http.StatusServiceUnavailable
-	case ErrRefundForbidden:
+	case ErrRefundForbidden, ErrPaymentForbidden:
 		code = http.StatusForbidden
 	case ErrReferenceConflict:
 		code = http.StatusConflict
@@ -90,12 +108,30 @@ func encodeError(_ context.Context, err error, w http.ResponseWriter) {
 	})
 }
 
+// authorised checks the payment token (when required) before decoding a charge request.
+func authorised(opts HandlerOptions, next httptransport.DecodeRequestFunc) httptransport.DecodeRequestFunc {
+	return func(ctx context.Context, r *http.Request) (interface{}, error) {
+		if opts.RequirePaymentToken {
+			if opts.PaymentToken == "" {
+				return nil, ErrPaymentsDisabled
+			}
+			if subtle.ConstantTimeCompare([]byte(r.Header.Get(PaymentTokenHeader)), []byte(opts.PaymentToken)) != 1 {
+				return nil, ErrPaymentForbidden
+			}
+		}
+		return next(ctx, r)
+	}
+}
+
+var ErrPaymentsDisabled = errors.New("Payments are not enabled")
+var ErrPaymentForbidden = errors.New("Payment not allowed")
+
 func decodeAuthoriseRequest(_ context.Context, r *http.Request) (interface{}, error) {
-	// Read the content
+	// Read the content (a charge request is small: anything bigger is refused)
 	var bodyBytes []byte
 	if r.Body != nil {
 		var err error
-		bodyBytes, err = ioutil.ReadAll(r.Body)
+		bodyBytes, err = ioutil.ReadAll(http.MaxBytesReader(nil, r.Body, 16384))
 		if err != nil {
 			return nil, err
 		}
@@ -110,7 +146,7 @@ func decodeAuthoriseRequest(_ context.Context, r *http.Request) (interface{}, er
 	}
 
 	// If amount isn't present, error
-	if request.Amount == 0.0 {
+	if request.Amount == 0 {
 		return nil, &UnmarshalKeyError{
 			Key:  "amount",
 			JSON: bodyString,
