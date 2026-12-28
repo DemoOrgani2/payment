@@ -33,11 +33,13 @@ type Store struct {
 	file    *os.File
 	charges map[string]Charge
 	refunds map[string]Refund
+	// refunded is the total refunded so far per charge reference (all its refunds), kept up to date with refunds.
+	refunded map[string]Money
 }
 
 // NewMemoryStore keeps records in memory only (tests).
 func NewMemoryStore() *Store {
-	return &Store{charges: map[string]Charge{}, refunds: map[string]Refund{}}
+	return &Store{charges: map[string]Charge{}, refunds: map[string]Refund{}, refunded: map[string]Money{}}
 }
 
 // OpenStore loads the log at path (creating it if needed), drops records past the retention, rewrites the
@@ -63,7 +65,7 @@ func OpenStore(path string, retention time.Duration, now time.Time) (*Store, err
 				s.charges[r.Charge.Reference] = *r.Charge
 			}
 			if r.Refund != nil {
-				s.refunds[r.Refund.Reference] = *r.Refund
+				s.addRefund(*r.Refund)
 			}
 		}
 		err := scanner.Err()
@@ -77,7 +79,12 @@ func OpenStore(path string, retention time.Duration, now time.Time) (*Store, err
 	for ref, c := range s.charges {
 		if now.Sub(c.At) > retention {
 			delete(s.charges, ref)
-			delete(s.refunds, ref)
+			delete(s.refunded, ref)
+			for k, r := range s.refunds {
+				if r.Reference == ref {
+					delete(s.refunds, k)
+				}
+			}
 		}
 	}
 	// Rewrite compacted, then swap it in, so a crash leaves either the old file or the new one.
@@ -148,4 +155,20 @@ func (s *Store) Close() error {
 		return nil
 	}
 	return s.file.Close()
+}
+
+// refundedFor is how much of the charge named reference has been refunded so far (all its refunds). Callers hold mu.
+func (s *Store) refundedFor(reference string) Money {
+	return s.refunded[reference]
+}
+
+// addRefund records a refund (once per key: replacing one with the same key keeps the total right). Callers hold
+// mu, or own the store (while it is opened).
+func (s *Store) addRefund(r Refund) {
+	key := refundKey(r.Reference, r.Key)
+	if previous, ok := s.refunds[key]; ok {
+		s.refunded[previous.Reference] -= previous.Amount
+	}
+	s.refunds[key] = r
+	s.refunded[r.Reference] += r.Amount
 }

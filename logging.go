@@ -46,6 +46,22 @@ func (mw loggingMiddleware) Refund(reference, currency string, amount Money) (re
 	return mw.next.Refund(reference, currency, amount)
 }
 
+func (mw loggingMiddleware) RefundWithKey(reference, key, currency string, amount Money) (refund Refund, err error) {
+	defer func(begin time.Time) {
+		mw.logger.Log(
+			"method", "RefundWithKey",
+			"reference", reference,
+			"key", key,
+			"amount", amount.String(),
+			"currency", currency,
+			"result", refund.Refunded,
+			"err", err,
+			"took", time.Since(begin),
+		)
+	}(time.Now())
+	return mw.next.RefundWithKey(reference, key, currency, amount)
+}
+
 func (mw loggingMiddleware) Health() (health []Health) {
 	defer func(begin time.Time) {
 		mw.logger.Log(

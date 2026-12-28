@@ -14,7 +14,10 @@ type Middleware func(Service) Service
 type Service interface {
 	Authorise(reference, currency string, total Money) (Authorisation, error) // POST /paymentAuth
 	Refund(reference, currency string, amount Money) (Refund, error)          // POST /paymentRefund
-	Health() []Health                                                         // GET /health
+	// RefundWithKey pays back part of a charge under its own key (e.g. one per returned parcel): a charge may have
+	// several such refunds, each paid at most once, together never more than was charged.
+	RefundWithKey(reference, key, currency string, amount Money) (Refund, error)
+	Health() []Health // GET /health
 }
 
 // Refund pays back (part of) a charge. Reference names the charge, as given when it was authorised. A charge is
@@ -22,13 +25,15 @@ type Service interface {
 // more, so a caller that got no answer can safely ask again. Refunds are recorded durably (see Store) before they are
 // reported.
 type Refund struct {
-	Refunded  bool      `json:"refunded"`
-	Message   string    `json:"message"`
-	ID        string    `json:"id,omitempty"`
-	Reference string    `json:"reference"`
-	Amount    Money     `json:"amount"`
-	Currency  string    `json:"currency"`
-	At        time.Time `json:"at,omitempty"`
+	Refunded  bool   `json:"refunded"`
+	Message   string `json:"message"`
+	ID        string `json:"id,omitempty"`
+	Reference string `json:"reference"`
+	// Key names this refund, when it is not the charge's only one (partial refunds); empty: keyed by Reference.
+	Key      string    `json:"key,omitempty"`
+	Amount   Money     `json:"amount"`
+	Currency string    `json:"currency"`
+	At       time.Time `json:"at,omitempty"`
 }
 
 type Authorisation struct {
@@ -141,7 +146,14 @@ func (s *service) Authorise(reference, currency string, amount Money) (Authorisa
 }
 
 func (s *service) Refund(reference, currency string, amount Money) (Refund, error) {
+	return s.RefundWithKey(reference, "", currency, amount)
+}
+
+func (s *service) RefundWithKey(reference, key, currency string, amount Money) (Refund, error) {
 	if !validReference(reference) {
+		return Refund{}, ErrInvalidReference
+	}
+	if key != "" && !validReference(key) {
 		return Refund{}, ErrInvalidReference
 	}
 	if amount <= 0 {
@@ -157,8 +169,9 @@ func (s *service) Refund(reference, currency string, amount Money) (Refund, erro
 	}
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
-	if previous, ok := s.store.refunds[reference]; ok {
-		if previous.Amount != amount || refundCurrency(previous) != currency {
+	storeKey := refundKey(reference, key)
+	if previous, ok := s.store.refunds[storeKey]; ok {
+		if previous.Reference != reference || previous.Amount != amount || refundCurrency(previous) != currency {
 			return Refund{}, ErrReferenceConflict
 		}
 		return previous, nil
@@ -171,7 +184,8 @@ func (s *service) Refund(reference, currency string, amount Money) (Refund, erro
 		// A refund is paid in the currency of the charge, never converted.
 		return Refund{}, ErrCurrencyMismatch
 	}
-	if amount > charge.Amount {
+	// All refunds of this charge together (partial refunds under other keys included) never exceed it.
+	if amount > charge.Amount-s.store.refundedFor(reference) {
 		return Refund{}, ErrRefundExceedsCharge
 	}
 	refund := Refund{
@@ -179,6 +193,7 @@ func (s *service) Refund(reference, currency string, amount Money) (Refund, erro
 		Message:   "Refund issued",
 		ID:        fmt.Sprintf("rf-%d", time.Now().UnixNano()),
 		Reference: reference,
+		Key:       key,
 		Amount:    amount,
 		Currency:  currency,
 		At:        time.Now().UTC(),
@@ -187,8 +202,18 @@ func (s *service) Refund(reference, currency string, amount Money) (Refund, erro
 	if err := s.store.append(record{Refund: &refund}); err != nil {
 		return Refund{}, ErrStoreUnavailable
 	}
-	s.store.refunds[reference] = refund
+	s.store.addRefund(refund)
 	return refund, nil
+}
+
+// refundKey is where a refund is kept: under its own key, or (the charge's only refund) under the charge's reference.
+// Keys and references share one namespace; a key equal to another charge's reference is refused by the Reference
+// check above, as its recorded refund names that other charge.
+func refundKey(reference, key string) string {
+	if key == "" {
+		return reference
+	}
+	return "key:" + key
 }
 
 func (s *service) Health() []Health {

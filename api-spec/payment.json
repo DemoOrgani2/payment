@@ -60,7 +60,7 @@
 	},
 	"/paymentRefund": {
 	    "post": {
-		"description": "Refund (part of) a charge made with a reference. Body: {\"reference\": \"<charge reference>\", \"amount\": n, \"currency\": \"<the charge's currency>\"}; a refund in any other currency is refused (422). A charge is refunded at most once; asking again with the same reference and amount returns the first refund. Needs header X-Refund-Token (PAYMENT_REFUND_TOKEN), and PAYMENT_DATA_FILE so that refunds are recorded on disk.",
+		"description": "Refund (part of) a charge made with a reference. Body: {\"reference\": \"<charge reference>\", \"amount\": n, \"currency\": \"<the charge's currency>\", \"key\": \"<optional>\"}; a refund in any other currency is refused (422). Without a key a charge is refunded at most once; asking again with the same reference and amount returns the first refund. With a key (e.g. one per returned parcel) a charge can be refunded in parts: each key is paid once (asking again returns that refund; the same key with another amount or charge is refused, 409), and all of a charge's refunds together never exceed it (422). Needs header X-Refund-Token (PAYMENT_REFUND_TOKEN), and PAYMENT_DATA_FILE so that refunds are recorded on disk.",
 		"operationId": "/paymentRefund > POST",
 		"produces": [
 		    "application/json; charset=utf-8"
@@ -131,6 +131,7 @@
 		"reference": {"type": "string"},
 		"amount": {"type": "number"},
 		"currency": {"type": "string"},
+		"key": {"type": "string", "description": "The refund's key, if it was asked for under one (partial refunds)"},
 		"at": {"type": "string"}
             },
             "required": [

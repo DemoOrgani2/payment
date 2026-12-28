@@ -45,7 +45,7 @@ func MakeRefundEndpoint(s Service) endpoint.Endpoint {
 		span.SetTag("service", "payment")
 		defer span.Finish()
 		req := request.(RefundRequest)
-		refund, err := s.Refund(req.Reference, req.Currency, req.Amount)
+		refund, err := s.RefundWithKey(req.Reference, req.Key, req.Currency, req.Amount)
 		return RefundResponse{Refund: refund, Err: err}, nil
 	}
 }
@@ -56,6 +56,9 @@ type RefundRequest struct {
 	Amount    Money  `json:"amount"`
 	// Currency must be the charge's; USD if absent.
 	Currency string `json:"currency,omitempty"`
+	// Key, optional: names this refund when a charge is refunded in parts (e.g. "return-<id>"). Each key is paid
+	// once; without one the charge's single refund is meant, as before.
+	Key string `json:"key,omitempty"`
 }
 
 // RefundResponse returns the Refund, or an error, Err.

@@ -390,3 +390,70 @@ func TestChargesNeedThePaymentToken(t *testing.T) {
 		t.Errorf("oversized body accepted: %v %v", res, err)
 	}
 }
+
+func TestPartialRefundsUnderKeysNeverExceedTheCharge(t *testing.T) {
+	s := NewAuthorisationService(100)
+	charged(t, s, "order-p", MustMoney("30"))
+	first, err := s.RefundWithKey("order-p", "return-1", "", MustMoney("10"))
+	if err != nil || !first.Refunded || first.Key != "return-1" {
+		t.Fatalf("first part: %+v %v", first, err)
+	}
+	again, err := s.RefundWithKey("order-p", "return-1", "", MustMoney("10"))
+	if err != nil || again != first {
+		t.Fatalf("same key again must return the first refund, got %+v %v", again, err)
+	}
+	if _, err := s.RefundWithKey("order-p", "return-1", "", MustMoney("5")); err != ErrReferenceConflict {
+		t.Fatalf("same key, other amount: want ErrReferenceConflict, got %v", err)
+	}
+	if _, err := s.RefundWithKey("order-p", "return-2", "", MustMoney("15")); err != nil {
+		t.Fatalf("second part: %v", err)
+	}
+	if _, err := s.RefundWithKey("order-p", "return-3", "", MustMoney("5.01")); err != ErrRefundExceedsCharge {
+		t.Fatalf("parts above the charge: want ErrRefundExceedsCharge, got %v", err)
+	}
+	// The rest, as the charge's own (unkeyed) refund: still capped by what the parts took.
+	if _, err := s.Refund("order-p", "", MustMoney("6")); err != ErrRefundExceedsCharge {
+		t.Fatalf("whole-charge refund above what is left: want ErrRefundExceedsCharge, got %v", err)
+	}
+	if r, err := s.Refund("order-p", "", MustMoney("5")); err != nil || !r.Refunded {
+		t.Fatalf("whole-charge refund of what is left: %+v %v", r, err)
+	}
+	// A key names one charge's refund: the same key for another charge is a conflict, not a second payment.
+	charged(t, s, "order-q", MustMoney("30"))
+	if _, err := s.RefundWithKey("order-q", "return-1", "", MustMoney("10")); err != ErrReferenceConflict {
+		t.Fatalf("key reused for another charge: want ErrReferenceConflict, got %v", err)
+	}
+	if _, err := s.RefundWithKey("order-q", " bad key", "", MustMoney("1")); err != ErrInvalidReference {
+		t.Fatalf("invalid key: want ErrInvalidReference, got %v", err)
+	}
+}
+
+func TestPartialRefundsSurviveARestart(t *testing.T) {
+	dir, err := ioutil.TempDir("", "payment-keys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "payments.log")
+	store, err := OpenStore(path, 24*time.Hour, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewService(100, store)
+	charged(t, s, "order-r", MustMoney("20"))
+	first, err := s.RefundWithKey("order-r", "return-a", "", MustMoney("8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store2, err := OpenStore(path, 24*time.Hour, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2 := NewService(100, store2)
+	if again, err := s2.RefundWithKey("order-r", "return-a", "", MustMoney("8")); err != nil || again.ID != first.ID {
+		t.Fatalf("after a restart the same key must return the recorded refund: %+v %v", again, err)
+	}
+	if _, err := s2.RefundWithKey("order-r", "return-b", "", MustMoney("12.01")); err != ErrRefundExceedsCharge {
+		t.Fatalf("after a restart the earlier part still counts: %v", err)
+	}
+}
