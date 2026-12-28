@@ -42,7 +42,7 @@
 	},
 	"/paymentAuth": {
 	    "post": {
-		"description": "Payment authorisation",
+		"description": "Payment authorisation. The body is {\"amount\": n} plus, optionally, \"reference\" (up to 64 characters) naming the charge so it can be refunded later; the same reference again returns the recorded result and charges nothing more; and \"currency\" (USD, EUR, GBP or INR as configured in CURRENCY_RATES; USD if absent), in which the decline limit applies converted.",
 		"operationId": "/paymentAuth > POST",
 		"produces": [
 		    "application/json; charset=utf-8"
@@ -56,6 +56,29 @@
 		    }
 		}
                 
+	    }
+	},
+	"/paymentRefund": {
+	    "post": {
+		"description": "Refund (part of) a charge made with a reference. Body: {\"reference\": \"<charge reference>\", \"amount\": n, \"currency\": \"<the charge's currency>\"}; a refund in any other currency is refused (422). A charge is refunded at most once; asking again with the same reference and amount returns the first refund. Needs header X-Refund-Token (PAYMENT_REFUND_TOKEN), and PAYMENT_DATA_FILE so that refunds are recorded on disk.",
+		"operationId": "/paymentRefund > POST",
+		"produces": [
+		    "application/json; charset=utf-8"
+		],
+		"responses": {
+		    "200": {
+			"description": "The refund",
+			"schema": {
+			    "$ref": "#/definitions/paymentRefund"
+			}
+		    },
+		    "400": {"description": "Invalid body or reference"},
+		    "403": {"description": "Missing or wrong X-Refund-Token"},
+		    "404": {"description": "No charge with this reference"},
+		    "409": {"description": "This charge was already refunded a different amount"},
+		    "422": {"description": "More than was charged"},
+		    "503": {"description": "Refunds are not enabled, or the payment records are unavailable"}
+		}
 	    }
 	}
     },
@@ -96,6 +119,22 @@
             },
             "required": [
 		"authorised"
+            ]
+	},
+	"paymentRefund": {
+            "title": "paymentRefund response",
+            "type": "object",
+            "properties": {
+		"refunded": {"type": "boolean"},
+		"message": {"type": "string"},
+		"id": {"type": "string"},
+		"reference": {"type": "string"},
+		"amount": {"type": "number"},
+		"currency": {"type": "string"},
+		"at": {"type": "string"}
+            },
+            "required": [
+		"refunded", "reference", "amount"
             ]
 	}
     }

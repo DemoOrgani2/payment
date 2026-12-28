@@ -1,6 +1,7 @@
 package payment
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,15 @@ import (
 
 // MakeHTTPHandler mounts the endpoints into a REST-y HTTP handler.
 func MakeHTTPHandler(ctx context.Context, e Endpoints, logger log.Logger, tracer stdopentracing.Tracer) *mux.Router {
+	return MakeHTTPHandlerWithRefunds(ctx, e, "", logger, tracer)
+}
+
+// RefundTokenHeader carries the token that /paymentRefund requires.
+const RefundTokenHeader = "X-Refund-Token"
+
+// MakeHTTPHandlerWithRefunds is MakeHTTPHandler with /paymentRefund accepting requests that carry refundToken in
+// the X-Refund-Token header. An empty refundToken turns refunds off (503): money must not leave on anyone's say-so.
+func MakeHTTPHandlerWithRefunds(ctx context.Context, e Endpoints, refundToken string, logger log.Logger, tracer stdopentracing.Tracer) *mux.Router {
 	r := mux.NewRouter().StrictSlash(false)
 	options := []httptransport.ServerOption{
 		httptransport.ServerErrorLogger(logger),
@@ -32,6 +42,13 @@ func MakeHTTPHandler(ctx context.Context, e Endpoints, logger log.Logger, tracer
 		decodeAuthoriseRequest,
 		encodeAuthoriseResponse,
 		append(options, httptransport.ServerBefore(opentracing.FromHTTPRequest(tracer, "POST /paymentAuth", logger)))...,
+	))
+	r.Methods("POST").Path("/paymentRefund").Handler(httptransport.NewServer(
+		ctx,
+		e.RefundEndpoint,
+		decodeRefundRequest(refundToken),
+		encodeRefundResponse,
+		append(options, httptransport.ServerBefore(opentracing.FromHTTPRequest(tracer, "POST /paymentRefund", logger)))...,
 	))
 	r.Methods("GET").Path("/health").Handler(httptransport.NewServer(
 		ctx,
@@ -46,8 +63,26 @@ func MakeHTTPHandler(ctx context.Context, e Endpoints, logger log.Logger, tracer
 
 func encodeError(_ context.Context, err error, w http.ResponseWriter) {
 	code := http.StatusInternalServerError
-	w.WriteHeader(code)
+	switch err {
+	case ErrRefundsDisabled:
+		code = http.StatusServiceUnavailable
+	case ErrRefundForbidden:
+		code = http.StatusForbidden
+	case ErrReferenceConflict:
+		code = http.StatusConflict
+	case ErrUnknownCharge:
+		code = http.StatusNotFound
+	case ErrRefundExceedsCharge, ErrCurrencyMismatch:
+		code = http.StatusUnprocessableEntity
+	case ErrUnsupportedCurrency:
+		code = http.StatusBadRequest
+	case ErrInvalidReference, ErrInvalidRefundRequest:
+		code = http.StatusBadRequest
+	case ErrStoreUnavailable:
+		code = http.StatusServiceUnavailable
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"error":       err.Error(),
 		"status_code": code,
@@ -102,6 +137,35 @@ func encodeAuthoriseResponse(ctx context.Context, w http.ResponseWriter, respons
 		return nil
 	}
 	return encodeResponse(ctx, w, resp.Authorisation)
+}
+
+var ErrRefundsDisabled = errors.New("Refunds are not enabled")
+var ErrRefundForbidden = errors.New("Refund not allowed")
+var ErrInvalidRefundRequest = errors.New("Invalid refund request")
+
+func decodeRefundRequest(token string) httptransport.DecodeRequestFunc {
+	return func(_ context.Context, r *http.Request) (interface{}, error) {
+		if token == "" {
+			return nil, ErrRefundsDisabled
+		}
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get(RefundTokenHeader)), []byte(token)) != 1 {
+			return nil, ErrRefundForbidden
+		}
+		var request RefundRequest
+		if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4096)).Decode(&request); err != nil {
+			return nil, ErrInvalidRefundRequest
+		}
+		return request, nil
+	}
+}
+
+func encodeRefundResponse(ctx context.Context, w http.ResponseWriter, response interface{}) error {
+	resp := response.(RefundResponse)
+	if resp.Err != nil {
+		encodeError(ctx, resp.Err, w)
+		return nil
+	}
+	return encodeResponse(ctx, w, resp.Refund)
 }
 
 func decodeHealthRequest(_ context.Context, r *http.Request) (interface{}, error) {
