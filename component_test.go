@@ -22,7 +22,7 @@ func TestComponent(t *testing.T) {
 	defer ts.Close()
 
 	var request AuthoriseRequest
-	request.Amount = 9.99
+	request.Amount = MustMoney("9.99")
 	requestBytes, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal("ERROR", err)

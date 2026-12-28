@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/go-kit/kit/log"
 	"github.com/microservices-demo/payment"
@@ -74,7 +76,45 @@ func main() {
 	errc := make(chan error)
 	ctx := context.Background()
 
-	handler, logger := payment.WireUp(ctx, float32(*declineAmount), tracer, ServiceName)
+	// Charges named with a reference, and refunds, are kept in PAYMENT_DATA_FILE so that a refund is paid once even
+	// across restarts. Without it records are kept in memory and refunds are switched off.
+	refundToken := os.Getenv("PAYMENT_REFUND_TOKEN")
+	store := payment.NewMemoryStore()
+	if path := os.Getenv("PAYMENT_DATA_FILE"); path != "" {
+		days := 365
+		if v, err := strconv.Atoi(os.Getenv("PAYMENT_RETENTION_DAYS")); err == nil && v > 0 {
+			days = v
+		}
+		var err error
+		store, err = payment.OpenStore(path, time.Duration(days)*24*time.Hour, time.Now().UTC())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "payment store:", err)
+			os.Exit(1)
+		}
+		defer store.Close()
+	} else if refundToken != "" {
+		fmt.Fprintln(os.Stderr, "PAYMENT_DATA_FILE is not set: refunds are switched off (they could be paid twice after a restart)")
+		refundToken = ""
+	}
+	// Currencies accepted besides USD, with the rates orders prices them at: read from orders (CURRENCY_SOURCE_URL,
+	// its GET /currencies) every minute, so they cannot drift apart. CURRENCY_RATES is used until orders answers.
+	currencies, err := payment.ParseCurrencies(os.Getenv("CURRENCY_RATES"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	source := payment.NewCurrencySource(currencies)
+	// Only orders may charge (PAYMENT_AUTH_TOKEN, header X-Payment-Token): every charge with a reference is recorded on
+	// disk and can later be refunded. Without the token no charge is accepted.
+	paymentToken := os.Getenv("PAYMENT_AUTH_TOKEN")
+	if paymentToken == "" {
+		fmt.Fprintln(os.Stderr, "PAYMENT_AUTH_TOKEN is not set: no charge will be accepted")
+	}
+	handler, logger := payment.WireUpWithOptions(ctx, float32(*declineAmount), source, store,
+		payment.HandlerOptions{RefundToken: refundToken, PaymentToken: paymentToken, RequirePaymentToken: true}, tracer, ServiceName)
+	if url := os.Getenv("CURRENCY_SOURCE_URL"); url != "" {
+		go payment.PollCurrencies(source, url, time.Minute, func(kv ...interface{}) { logger.Log(kv...) })
+	}
 
 	// Create and launch the HTTP server.
 	go func() {

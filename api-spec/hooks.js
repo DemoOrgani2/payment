@@ -8,3 +8,9 @@ hooks.before("/paymentAuth > POST", function(transaction, done) {
     });
     done();
 });
+
+// Refunds need the refund token and an earlier charge with a reference: covered by refund_test.go.
+hooks.before("/paymentRefund > POST", function(transaction, done) {
+    transaction.skip = true;
+    done();
+});
